@@ -22,9 +22,11 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen>
+    with WidgetsBindingObserver {
   AppSettings? _settings;
   bool _batteryExempt = false;
+  Map<String, dynamic> _background = const {};
   String _versionLabel = '';
   int _versionTaps = 0;
   DateTime? _lastVersionTap;
@@ -32,18 +34,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _load();
   }
 
   Future<void> _load() async {
     final svc = AppServices.of(context);
     final s = await svc.settings.load();
     final b = await FgsBridge.isIgnoringBatteryOptimizations();
+    final background = await FgsBridge.backgroundStatus();
     final info = await PackageInfo.fromPlatform();
     if (mounted) {
       setState(() {
         _settings = s;
         _batteryExempt = b;
+        _background = background;
         _versionLabel = 'SnoreLore · v${info.version}';
       });
     }
@@ -65,7 +81,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: const Text(
-              'Exact alarms not allowed yet. Enable in system settings.'),
+            'Exact alarms not allowed yet. Enable in system settings.',
+          ),
           action: SnackBarAction(
             label: 'Open',
             onPressed: () => AutoStartService().openExactAlarmSettings(),
@@ -90,15 +107,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!s.developerMode && _versionTaps >= 10) {
       _versionTaps = 0;
       _save(s.copyWith(developerMode: true));
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Developer mode enabled')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Developer mode enabled')));
     } else if (s.developerMode && _versionTaps >= 10) {
       _versionTaps = 0;
       _save(s.copyWith(developerMode: false));
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Developer mode disabled')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Developer mode disabled')));
     }
   }
 
@@ -163,8 +180,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               LinearProgressIndicator(
                 value: total == 0 ? 0 : v / total,
                 backgroundColor: AppColors.surfaceAlt,
-                valueColor:
-                    const AlwaysStoppedAnimation<Color>(AppColors.primary),
+                valueColor: const AlwaysStoppedAnimation<Color>(
+                  AppColors.primary,
+                ),
               ),
             ],
           ),
@@ -219,9 +237,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final all = await svc.storage.loadAll();
     if (all.isEmpty) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No recordings to clear')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('No recordings to clear')));
       return;
     }
     if (!mounted) return;
@@ -243,8 +261,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Clear',
-                style: TextStyle(color: AppColors.red)),
+            child: const Text('Clear', style: TextStyle(color: AppColors.red)),
           ),
         ],
       ),
@@ -252,19 +269,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (ok != true) return;
 
     final wiped = all
-        .map((r) => r.copyWith(
-              category: SoundCategory.unknown,
-              categoryLabel: 'Other',
-              categoryConfidence: 0,
-              tags: const [],
-              windowCategories: const [],
-              windowCategoriesSecondary: const [],
-            ))
+        .map(
+          (r) => r.copyWith(
+            category: SoundCategory.unknown,
+            categoryLabel: 'Other',
+            categoryConfidence: 0,
+            tags: const [],
+            windowCategories: const [],
+            windowCategoriesSecondary: const [],
+          ),
+        )
         .toList();
     await svc.storage.replaceAll(wiped);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Cleared classifications on ${wiped.length} clips')),
+      SnackBar(
+        content: Text('Cleared classifications on ${wiped.length} clips'),
+      ),
     );
   }
 
@@ -310,8 +331,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               LinearProgressIndicator(
                 value: total == 0 ? 0 : v / total,
                 backgroundColor: AppColors.surfaceAlt,
-                valueColor:
-                    const AlwaysStoppedAnimation<Color>(AppColors.primary),
+                valueColor: const AlwaysStoppedAnimation<Color>(
+                  AppColors.primary,
+                ),
               ),
             ],
           ),
@@ -375,8 +397,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       messenger.showSnackBar(
         SnackBar(
-            content:
-                Text('Export cancelled at ${progress.value} / $total')),
+          content: Text('Export cancelled at ${progress.value} / $total'),
+        ),
       );
       return;
     }
@@ -397,9 +419,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       );
     } catch (e) {
       if (mounted) {
-        messenger.showSnackBar(
-          SnackBar(content: Text('Could not share: $e')),
-        );
+        messenger.showSnackBar(SnackBar(content: Text('Could not share: $e')));
       }
     }
   }
@@ -418,9 +438,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           child: Column(
             children: [
               SwitchListTile(
-                title: const Text('Auto-schedule nightly'),
+                title: const Text('Nightly schedule'),
                 subtitle: const Text(
-                  'Start and stop at set times every day',
+                  'Bedtime reminder and automatic stop. Tap the reminder to start when the app is closed.',
                   style: TextStyle(color: AppColors.textMuted, fontSize: 12),
                 ),
                 value: s.autoSchedule,
@@ -495,8 +515,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 max: 10,
                 divisions: 10,
                 valueLabel: '${s.preRollSeconds}s',
-                onChanged: (v) =>
-                    _save(s.copyWith(preRollSeconds: v.round())),
+                onChanged: (v) => _save(s.copyWith(preRollSeconds: v.round())),
                 help: 'Capture this many seconds of audio before the trigger',
               ),
               const Divider(height: 1),
@@ -507,8 +526,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 max: 180,
                 divisions: 35,
                 valueLabel: '${s.postRollSeconds}s',
-                onChanged: (v) =>
-                    _save(s.copyWith(postRollSeconds: v.round())),
+                onChanged: (v) => _save(s.copyWith(postRollSeconds: v.round())),
                 help: 'How long to keep recording after the last loud sound',
               ),
               const Divider(height: 1),
@@ -539,23 +557,69 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 title: const Text('Battery optimization'),
                 subtitle: Text(
                   _batteryExempt
-                      ? 'SnoreLore is allowed to run unrestricted'
-                      : 'Android may kill SnoreLore mid-night. Tap to allow it to run unrestricted.',
+                      ? 'Android battery optimization exemption granted. Phone-specific restrictions may still apply.'
+                      : 'Android may interrupt recording. Tap to request a battery optimization exemption.',
                   style: const TextStyle(
-                      color: AppColors.textMuted, fontSize: 12),
+                    color: AppColors.textMuted,
+                    fontSize: 12,
+                  ),
                 ),
                 trailing: _batteryExempt
                     ? null
-                    : const Icon(Icons.chevron_right,
-                        color: AppColors.textMuted),
+                    : const Icon(
+                        Icons.chevron_right,
+                        color: AppColors.textMuted,
+                      ),
                 onTap: _batteryExempt
                     ? null
                     : () async {
                         await FgsBridge.requestIgnoreBatteryOptimizations();
-                        // Recheck after returning from the system prompt.
-                        await Future.delayed(const Duration(seconds: 1));
-                        await _load();
                       },
+              ),
+              if (_background['powerSaveMode'] == true ||
+                  _background['backgroundRestricted'] == true)
+                const ListTile(
+                  leading: Icon(Icons.warning_amber, color: AppColors.orange),
+                  title: Text('Background recording may be restricted'),
+                  subtitle: Text(
+                    'Turn off Power saving and allow background activity for SnoreLore before recording.',
+                  ),
+                ),
+              ListTile(
+                leading: const Icon(
+                  Icons.settings_applications,
+                  color: AppColors.primary,
+                ),
+                title: const Text('Phone background settings'),
+                subtitle: Text(
+                  '${_background['manufacturer'] ?? ''}'.toLowerCase().contains(
+                        'honor',
+                      )
+                      ? 'HONOR: search Settings for App launch. Set SnoreLore to Manage manually and enable Run in background. Lock it in Recent apps. Menu names vary by MagicOS version.'
+                      : 'Allow background activity for SnoreLore in your phone settings. You can turn the screen off after starting a recording.',
+                ),
+                trailing: const Icon(Icons.open_in_new),
+                onTap: () async {
+                  try {
+                    await FgsBridge.openAppSettings();
+                  } catch (_) {
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Open Android Settings and select SnoreLore.',
+                        ),
+                      ),
+                    );
+                  }
+                },
+              ),
+              const Padding(
+                padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: Text(
+                  'Start while SnoreLore is open, then lock the screen. Force stop, powering off, or manufacturer cleanup can still end a session. A bedtime reminder requires a tap when the app is in the background.',
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 12),
+                ),
               ),
             ],
           ),
@@ -571,40 +635,47 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   title: const Text('Re-analyze all recordings'),
                   subtitle: const Text(
                     'Re-run classification on every saved clip',
-                    style:
-                        TextStyle(color: AppColors.textMuted, fontSize: 12),
+                    style: TextStyle(color: AppColors.textMuted, fontSize: 12),
                   ),
-                  trailing: const Icon(Icons.chevron_right,
-                      color: AppColors.textMuted),
+                  trailing: const Icon(
+                    Icons.chevron_right,
+                    color: AppColors.textMuted,
+                  ),
                   onTap: _reanalyzeAll,
                 ),
                 const Divider(height: 1),
                 ListTile(
-                  leading: const Icon(Icons.cleaning_services_outlined,
-                      color: AppColors.red),
+                  leading: const Icon(
+                    Icons.cleaning_services_outlined,
+                    color: AppColors.red,
+                  ),
                   title: const Text('Clear all classifications'),
                   subtitle: const Text(
                     'Reset every clip to Other and strip waveform colouring',
-                    style:
-                        TextStyle(color: AppColors.textMuted, fontSize: 12),
+                    style: TextStyle(color: AppColors.textMuted, fontSize: 12),
                   ),
-                  trailing: const Icon(Icons.chevron_right,
-                      color: AppColors.textMuted),
+                  trailing: const Icon(
+                    Icons.chevron_right,
+                    color: AppColors.textMuted,
+                  ),
                   onTap: _clearClassifications,
                 ),
                 const Divider(height: 1),
                 ListTile(
-                  leading: const Icon(Icons.archive_outlined,
-                      color: AppColors.accent),
+                  leading: const Icon(
+                    Icons.archive_outlined,
+                    color: AppColors.accent,
+                  ),
                   title: const Text('Export recordings as ZIP'),
                   subtitle: const Text(
                     'Bundle every clip and the index, then save to a folder '
                     'of your choice',
-                    style:
-                        TextStyle(color: AppColors.textMuted, fontSize: 12),
+                    style: TextStyle(color: AppColors.textMuted, fontSize: 12),
                   ),
-                  trailing: const Icon(Icons.chevron_right,
-                      color: AppColors.textMuted),
+                  trailing: const Icon(
+                    Icons.chevron_right,
+                    color: AppColors.textMuted,
+                  ),
                   onTap: _exportRecordingsZip,
                 ),
               ],
@@ -617,8 +688,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             behavior: HitTestBehavior.opaque,
             onTap: _onVersionTap,
             child: Padding(
-              padding: const EdgeInsets.symmetric(
-                  horizontal: 24, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
               child: Text(
                 _versionLabel.isEmpty ? 'SnoreLore' : _versionLabel,
                 style: TextStyle(
@@ -634,17 +704,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _sectionTitle(String text) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 12, 4, 10),
-        child: Text(
-          text.toUpperCase(),
-          style: const TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 1.4,
-            color: AppColors.textMuted,
-          ),
-        ),
-      );
+    padding: const EdgeInsets.fromLTRB(4, 12, 4, 10),
+    child: Text(
+      text.toUpperCase(),
+      style: const TextStyle(
+        fontSize: 11,
+        fontWeight: FontWeight.w700,
+        letterSpacing: 1.4,
+        color: AppColors.textMuted,
+      ),
+    ),
+  );
 
   Widget _slider({
     required String title,
@@ -694,8 +764,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           Text(
             help,
-            style:
-                const TextStyle(color: AppColors.textMuted, fontSize: 12),
+            style: const TextStyle(color: AppColors.textMuted, fontSize: 12),
           ),
         ],
       ),

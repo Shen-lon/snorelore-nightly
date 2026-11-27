@@ -1,8 +1,63 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snorelore/services/auto_start_service.dart';
+import 'package:snorelore/models/app_settings.dart';
 
 void main() {
+  group('pending bedtime reminder', () {
+    const settings = AppSettings(autoSchedule: true);
+    final fired = DateTime(2026, 11, 26, 22, 30);
+
+    test('late evening launch keeps the original morning stop time', () {
+      expect(
+        AutoStartService.pendingSessionEnd(
+          settings,
+          fired,
+          now: DateTime(2026, 11, 27, 1),
+        ),
+        DateTime(2026, 11, 27, 7),
+      );
+    });
+    test(
+      'opening after the morning stop does not start a daytime recording',
+      () {
+        expect(
+          AutoStartService.pendingSessionEnd(
+            settings,
+            fired,
+            now: DateTime(2026, 11, 27, 8),
+          ),
+          isNull,
+        );
+      },
+    );
+    test('exact end, disabled schedule, and future flags are ignored', () {
+      expect(
+        AutoStartService.pendingSessionEnd(
+          settings,
+          fired,
+          now: DateTime(2026, 11, 27, 7),
+        ),
+        isNull,
+      );
+      expect(
+        AutoStartService.pendingSessionEnd(
+          const AppSettings(),
+          fired,
+          now: DateTime(2026, 11, 26, 23),
+        ),
+        isNull,
+      );
+      expect(
+        AutoStartService.pendingSessionEnd(
+          settings,
+          fired,
+          now: DateTime(2026, 11, 26, 21),
+        ),
+        isNull,
+      );
+    });
+  });
   group('AutoStartService.nextOccurrence', () {
     test('future time today fires today', () {
       final from = DateTime(2026, 5, 8, 21, 0); // 9 PM
@@ -44,14 +99,16 @@ void main() {
       expect(end, DateTime(2026, 5, 8, 23, 30));
     });
 
-    test('end before now (typical 7 AM after 11 PM start) goes to next day',
-        () {
-      final from = DateTime(2026, 5, 8, 23, 0);
-      final end = AutoStartService.resolveEnd(
-        const TimeOfDay(hour: 7, minute: 0),
-        from: from,
-      );
-      expect(end, DateTime(2026, 5, 9, 7, 0));
-    });
+    test(
+      'end before now (typical 7 AM after 11 PM start) goes to next day',
+      () {
+        final from = DateTime(2026, 5, 8, 23, 0);
+        final end = AutoStartService.resolveEnd(
+          const TimeOfDay(hour: 7, minute: 0),
+          from: from,
+        );
+        expect(end, DateTime(2026, 5, 9, 7, 0));
+      },
+    );
   });
 }

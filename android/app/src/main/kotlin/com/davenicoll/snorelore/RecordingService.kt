@@ -9,8 +9,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.ResultReceiver
+import io.flutter.embedding.engine.FlutterEngineCache
+import io.flutter.plugin.common.MethodChannel
 
 /**
  * Minimal microphone-type foreground service. Its only job is to keep the
@@ -26,10 +30,21 @@ class RecordingService : Service() {
 
     companion object {
         const val ACTION_START = "com.davenicoll.snorelore.START"
-        const val ACTION_STOP = "com.davenicoll.snorelore.STOP"
-        const val ACTION_UPDATE = "com.davenicoll.snorelore.UPDATE"
-        const val EXTRA_TITLE = "title"
-        const val EXTRA_CONTENT = "content"
+        const val EXTRA_RESULT = "result"
+        private var activeService: RecordingService? = null
+
+        fun stop(context: Context) {
+            activeService?.intentionalStop = true
+            context.stopService(Intent(context, RecordingService::class.java))
+        }
+
+        fun updateNotification(title: String?, content: String?) {
+            val service = activeService ?: return
+            title?.let { service.currentTitle = it }
+            content?.let { service.currentContent = it }
+            service.getSystemService(NotificationManager::class.java)
+                ?.notify(NOTIFICATION_ID, service.buildNotification())
+        }
         // v2 channel id: forces existing installs to pick up the
         // explicit silent + no-vibration + no-lights config below.
         // NotificationChannel settings are immutable once created, so
@@ -44,62 +59,64 @@ class RecordingService : Service() {
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var intentionalStop = false
     private var currentTitle: String = DEFAULT_TITLE
     private var currentContent: String = DEFAULT_CONTENT
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                releaseWakeLock()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            ACTION_UPDATE -> {
-                intent.getStringExtra(EXTRA_TITLE)?.let { currentTitle = it }
-                intent.getStringExtra(EXTRA_CONTENT)?.let { currentContent = it }
-                // Only push the update if the service is already running —
-                // UPDATE should never be what first promotes us to foreground.
-                if (wakeLock?.isHeld == true) {
-                    val manager = getSystemService(NotificationManager::class.java)
-                    manager?.notify(NOTIFICATION_ID, buildNotification())
-                }
-                return START_STICKY
-            }
-            else -> {
-                ensureChannel()
-                val notification = buildNotification()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
-                }
-                acquireWakeLock()
-            }
+        // A restarted service cannot recreate a lost Dart recording session.
+        // Never show a false "listening" notification after process death.
+        if (intent?.action != ACTION_START) {
+            stopSelf()
+            return START_NOT_STICKY
         }
-        return START_STICKY
+        @Suppress("DEPRECATION")
+        val receiver = intent.getParcelableExtra<ResultReceiver>(EXTRA_RESULT)
+        try {
+            intentionalStop = false
+            ensureChannel()
+            val notification = buildNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startForeground(NOTIFICATION_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            acquireWakeLock()
+            activeService = this
+            receiver?.send(0, null)
+        } catch (e: Exception) {
+            releaseWakeLock()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            receiver?.send(1, Bundle().apply { putString("error", e.message) })
+        }
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        val interrupted = activeService === this && !intentionalStop
+        if (activeService === this) activeService = null
         releaseWakeLock()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        if (interrupted) {
+            FlutterEngineCache.getInstance().get(MainActivity.ENGINE_ID)?.let {
+                MethodChannel(it.dartExecutor.binaryMessenger, "snorelore/fgs")
+                    .invokeMethod("serviceStopped", null)
+            }
+        }
         super.onDestroy()
     }
 
     private fun acquireWakeLock() {
         if (wakeLock?.isHeld == true) return
-        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)
         lock.setReferenceCounted(false)
-        try {
-            lock.acquire()
-        } catch (_: Throwable) {}
         wakeLock = lock
+        lock.acquire()
     }
 
     private fun releaseWakeLock() {

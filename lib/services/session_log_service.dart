@@ -11,6 +11,8 @@ enum SessionStopReason {
   streamDone,
   streamError,
   startError,
+  serviceStopped,
+  storageError,
   unknown,
 }
 
@@ -45,42 +47,41 @@ class SessionLogEntry {
     SessionStopReason? stopReason,
     String? stopDetail,
     int? segmentsCaptured,
-  }) =>
-      SessionLogEntry(
-        startedAt: startedAt,
-        lastChunkAt: lastChunkAt ?? this.lastChunkAt,
-        endedAt: endedAt ?? this.endedAt,
-        stopReason: stopReason ?? this.stopReason,
-        stopDetail: stopDetail ?? this.stopDetail,
-        segmentsCaptured: segmentsCaptured ?? this.segmentsCaptured,
-      );
+  }) => SessionLogEntry(
+    startedAt: startedAt,
+    lastChunkAt: lastChunkAt ?? this.lastChunkAt,
+    endedAt: endedAt ?? this.endedAt,
+    stopReason: stopReason ?? this.stopReason,
+    stopDetail: stopDetail ?? this.stopDetail,
+    segmentsCaptured: segmentsCaptured ?? this.segmentsCaptured,
+  );
 
   Map<String, dynamic> toJson() => {
-        'startedAt': startedAt.toIso8601String(),
-        'lastChunkAt': lastChunkAt?.toIso8601String(),
-        'endedAt': endedAt?.toIso8601String(),
-        'stopReason': stopReason?.name,
-        'stopDetail': stopDetail,
-        'segmentsCaptured': segmentsCaptured,
-      };
+    'startedAt': startedAt.toIso8601String(),
+    'lastChunkAt': lastChunkAt?.toIso8601String(),
+    'endedAt': endedAt?.toIso8601String(),
+    'stopReason': stopReason?.name,
+    'stopDetail': stopDetail,
+    'segmentsCaptured': segmentsCaptured,
+  };
 
   factory SessionLogEntry.fromJson(Map<String, dynamic> j) => SessionLogEntry(
-        startedAt: DateTime.parse(j['startedAt'] as String),
-        lastChunkAt: j['lastChunkAt'] == null
-            ? null
-            : DateTime.parse(j['lastChunkAt'] as String),
-        endedAt: j['endedAt'] == null
-            ? null
-            : DateTime.parse(j['endedAt'] as String),
-        stopReason: j['stopReason'] == null
-            ? null
-            : SessionStopReason.values.firstWhere(
-                (r) => r.name == j['stopReason'],
-                orElse: () => SessionStopReason.unknown,
-              ),
-        stopDetail: j['stopDetail'] as String?,
-        segmentsCaptured: j['segmentsCaptured'] as int? ?? 0,
-      );
+    startedAt: DateTime.parse(j['startedAt'] as String),
+    lastChunkAt: j['lastChunkAt'] == null
+        ? null
+        : DateTime.parse(j['lastChunkAt'] as String),
+    endedAt: j['endedAt'] == null
+        ? null
+        : DateTime.parse(j['endedAt'] as String),
+    stopReason: j['stopReason'] == null
+        ? null
+        : SessionStopReason.values.firstWhere(
+            (r) => r.name == j['stopReason'],
+            orElse: () => SessionStopReason.unknown,
+          ),
+    stopDetail: j['stopDetail'] as String?,
+    segmentsCaptured: j['segmentsCaptured'] as int? ?? 0,
+  );
 }
 
 /// Persists a single "last session" breadcrumb so the recorder can
@@ -98,7 +99,8 @@ class SessionLogService {
     if (raw == null) return null;
     try {
       _cache = SessionLogEntry.fromJson(
-          jsonDecode(raw) as Map<String, dynamic>);
+        jsonDecode(raw) as Map<String, dynamic>,
+      );
       return _cache;
     } catch (_) {
       return null;
@@ -120,10 +122,12 @@ class SessionLogService {
   Future<void> markChunk(DateTime at, {int? segmentsCaptured}) async {
     final cur = await load();
     if (cur == null) return;
-    await _save(cur.copyWith(
-      lastChunkAt: at,
-      segmentsCaptured: segmentsCaptured ?? cur.segmentsCaptured,
-    ));
+    await _save(
+      cur.copyWith(
+        lastChunkAt: at,
+        segmentsCaptured: segmentsCaptured ?? cur.segmentsCaptured,
+      ),
+    );
   }
 
   Future<void> markStop({
@@ -133,21 +137,25 @@ class SessionLogService {
   }) async {
     final cur = await load();
     if (cur == null) {
-      await _save(SessionLogEntry(
-        startedAt: DateTime.now(),
+      await _save(
+        SessionLogEntry(
+          startedAt: DateTime.now(),
+          endedAt: DateTime.now(),
+          stopReason: reason,
+          stopDetail: detail,
+          segmentsCaptured: segmentsCaptured ?? 0,
+        ),
+      );
+      return;
+    }
+    await _save(
+      cur.copyWith(
         endedAt: DateTime.now(),
         stopReason: reason,
         stopDetail: detail,
-        segmentsCaptured: segmentsCaptured ?? 0,
-      ));
-      return;
-    }
-    await _save(cur.copyWith(
-      endedAt: DateTime.now(),
-      stopReason: reason,
-      stopDetail: detail,
-      segmentsCaptured: segmentsCaptured ?? cur.segmentsCaptured,
-    ));
+        segmentsCaptured: segmentsCaptured ?? cur.segmentsCaptured,
+      ),
+    );
   }
 
   Future<void> clear() async {

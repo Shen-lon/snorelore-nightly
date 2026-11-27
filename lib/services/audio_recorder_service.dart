@@ -47,17 +47,16 @@ class SessionStatus {
     double? lastAmplitudeDb,
     bool? ignoreWindow,
     Duration? remainingIgnore,
-  }) =>
-      SessionStatus(
-        phase: phase ?? this.phase,
-        segmentsCaptured: segmentsCaptured ?? this.segmentsCaptured,
-        discardedCaptures: discardedCaptures ?? this.discardedCaptures,
-        sessionStartedAt: sessionStartedAt ?? this.sessionStartedAt,
-        endsAt: endsAt ?? this.endsAt,
-        lastAmplitudeDb: lastAmplitudeDb ?? this.lastAmplitudeDb,
-        ignoreWindow: ignoreWindow ?? this.ignoreWindow,
-        remainingIgnore: remainingIgnore ?? this.remainingIgnore,
-      );
+  }) => SessionStatus(
+    phase: phase ?? this.phase,
+    segmentsCaptured: segmentsCaptured ?? this.segmentsCaptured,
+    discardedCaptures: discardedCaptures ?? this.discardedCaptures,
+    sessionStartedAt: sessionStartedAt ?? this.sessionStartedAt,
+    endsAt: endsAt ?? this.endsAt,
+    lastAmplitudeDb: lastAmplitudeDb ?? this.lastAmplitudeDb,
+    ignoreWindow: ignoreWindow ?? this.ignoreWindow,
+    remainingIgnore: remainingIgnore ?? this.remainingIgnore,
+  );
 
   static const idle = SessionStatus(
     phase: RecorderPhase.idle,
@@ -82,7 +81,7 @@ const int _bytesPerSecond = _sampleRate * _bytesPerSample;
 /// fires, and holds the file open while quiet passages pass until a full
 /// post-roll of silence has elapsed.
 class AudioRecorderService {
-  final AudioRecorder _recorder = AudioRecorder();
+  final AudioRecorder _recorder;
   final StorageService _storage;
   final ClassifierService _classifier;
   final SessionLogService _sessionLog;
@@ -92,6 +91,10 @@ class AudioRecorderService {
   bool _running = false;
   Timer? _endTimer;
   Timer? _statusTimer;
+  StreamSubscription<String>? _nativeEvents;
+  Future<void> _transition = Future<void>.value();
+  final Set<Future<void>> _pendingCaptures = {};
+  Future<void> _classificationQueue = Future<void>.value();
   DateTime _lastChunkLogAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   // Session state
@@ -122,7 +125,27 @@ class AudioRecorderService {
 
   final List<SegmentCallback> _listeners = [];
 
-  AudioRecorderService(this._storage, this._classifier, this._sessionLog);
+  AudioRecorderService(
+    this._storage,
+    this._classifier,
+    this._sessionLog, {
+    AudioRecorder? audioRecorder,
+  }) : _recorder = audioRecorder ?? AudioRecorder() {
+    _nativeEvents = FgsBridge.events.listen((event) {
+      if (event == 'serviceStopped' && _running) {
+        unawaited(stop(reason: SessionStopReason.serviceStopped));
+      }
+    });
+  }
+
+  Future<void> _serialize(Future<void> Function() operation) {
+    final result = _transition.then((_) => operation());
+    _transition = result.then<void>(
+      (_) {},
+      onError: (Object e, StackTrace st) {},
+    );
+    return result;
+  }
 
   Stream<SessionStatus> get status$ => _statusCtrl.stream;
   SessionStatus get status => _status;
@@ -147,11 +170,14 @@ class AudioRecorderService {
     _emit();
   }
 
-  Future<void> start({
-    required AppSettings settings,
-    DateTime? endsAt,
-  }) async {
+  Future<void> start({required AppSettings settings, DateTime? endsAt}) =>
+      _serialize(() => _start(settings: settings, endsAt: endsAt));
+
+  Future<void> _start({required AppSettings settings, DateTime? endsAt}) async {
     if (_running) return;
+    if (endsAt != null && !endsAt.isAfter(DateTime.now())) {
+      throw StateError('The scheduled recording window has already ended');
+    }
     final ok = await hasPermission();
     if (!ok) throw StateError('Microphone permission denied');
 
@@ -160,15 +186,20 @@ class AudioRecorderService {
     _sessionEndsAt = endsAt;
     _segmentsCaptured = 0;
     _discardedCaptures = 0;
+    _lastNotifTitle = '';
+    _lastNotifContent = '';
 
-    await FgsBridge.start();
     final Stream<Uint8List> stream;
     try {
-      stream = await _recorder.startStream(const RecordConfig(
-        encoder: AudioEncoder.pcm16bits,
-        sampleRate: _sampleRate,
-        numChannels: 1,
-      ));
+      await _sessionLog.markStart(_sessionStartedAt!);
+      await FgsBridge.start();
+      stream = await _recorder.startStream(
+        const RecordConfig(
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: _sampleRate,
+          numChannels: 1,
+        ),
+      );
     } catch (e, st) {
       // startStream failed — leave _running=false so the UI doesn't
       // claim to be recording when no stream is wired up.
@@ -182,17 +213,14 @@ class AudioRecorderService {
       _sessionEndsAt = null;
       rethrow;
     }
+    _running = true;
+    _lastChunkLogAt = DateTime.fromMillisecondsSinceEpoch(0);
     _sub = stream.listen(
       _onChunk,
       onError: _onStreamError,
       onDone: _onStreamDone,
       cancelOnError: false,
     );
-
-    // Wired up, mic is open — now we are truly running.
-    _running = true;
-    await _sessionLog.markStart(_sessionStartedAt!);
-    _lastChunkLogAt = DateTime.fromMillisecondsSinceEpoch(0);
 
     _status = SessionStatus.idle.copyWith(
       phase: RecorderPhase.listening,
@@ -204,12 +232,10 @@ class AudioRecorderService {
 
     if (endsAt != null) {
       final dur = endsAt.difference(DateTime.now());
-      if (dur.inSeconds > 0) {
-        _endTimer = Timer(
-          dur,
-          () => stop(reason: SessionStopReason.schedule),
-        );
-      }
+      _endTimer = Timer(
+        dur.isNegative ? Duration.zero : dur,
+        () => stop(reason: SessionStopReason.schedule),
+      );
     }
 
     _statusTimer = Timer.periodic(const Duration(seconds: 1), (_) => _emit());
@@ -220,10 +246,9 @@ class AudioRecorderService {
     // the mic (audio focus loss, permission revoke, hardware glitch);
     // the session is over and we should reflect that.
     debugPrint('recorder stream error: $error\n$st');
-    unawaited(stop(
-      reason: SessionStopReason.streamError,
-      detail: error.toString(),
-    ));
+    unawaited(
+      stop(reason: SessionStopReason.streamError, detail: error.toString()),
+    );
   }
 
   void _onStreamDone() {
@@ -237,6 +262,11 @@ class AudioRecorderService {
 
   Future<void> stop({
     SessionStopReason reason = SessionStopReason.user,
+    String? detail,
+  }) => _serialize(() => _stop(reason: reason, detail: detail));
+
+  Future<void> _stop({
+    required SessionStopReason reason,
     String? detail,
   }) async {
     if (!_running) return;
@@ -257,21 +287,30 @@ class AudioRecorderService {
     // If we were mid-capture when stop was called, commit what we have if
     // it's long enough — otherwise discard. We don't want half-finished
     // segments silently lost.
-    if (_capturing) {
-      await _finalizeCapture(forced: true);
+    try {
+      if (_capturing) await _finalizeCapture(forced: true);
+      await Future.wait(_pendingCaptures.toList());
+    } catch (e, st) {
+      debugPrint('Could not save the last clip: $e\n$st');
+      reason = SessionStopReason.storageError;
+      detail = e.toString();
+    } finally {
+      _preRoll.clear();
+      _preRollBytes = 0;
+      await FgsBridge.stop();
+      try {
+        await _sessionLog.markStop(
+          reason: reason,
+          detail: detail,
+          segmentsCaptured: _segmentsCaptured,
+        );
+      } finally {
+        _status = SessionStatus.idle.copyWith(
+          segmentsCaptured: _segmentsCaptured,
+        );
+        _emit();
+      }
     }
-    _preRoll.clear();
-    _preRollBytes = 0;
-
-    await FgsBridge.stop();
-    await _sessionLog.markStop(
-      reason: reason,
-      detail: detail,
-      segmentsCaptured: _segmentsCaptured,
-    );
-
-    _status = SessionStatus.idle.copyWith(segmentsCaptured: _segmentsCaptured);
-    _emit();
   }
 
   void _onChunk(Uint8List chunk) {
@@ -289,12 +328,14 @@ class AudioRecorderService {
     // Throttled to ~once a minute so we don't write to disk per sample.
     if (now.difference(_lastChunkLogAt) > const Duration(seconds: 30)) {
       _lastChunkLogAt = now;
-      unawaited(_sessionLog.markChunk(now,
-          segmentsCaptured: _segmentsCaptured));
+      unawaited(
+        _sessionLog.markChunk(now, segmentsCaptured: _segmentsCaptured),
+      );
     }
 
-    final ignoreEnd =
-        _sessionStartedAt!.add(Duration(minutes: _settings.ignoreFirstMinutes));
+    final ignoreEnd = _sessionStartedAt!.add(
+      Duration(minutes: _settings.ignoreFirstMinutes),
+    );
     final inIgnoreWindow = now.isBefore(ignoreEnd);
 
     final threshold = _settings.amplitudeThresholdDb;
@@ -331,7 +372,7 @@ class AudioRecorderService {
       );
 
       if (postRollOver || maxReached) {
-        unawaited(_finalizeCapture());
+        _commitCapture();
       }
       return;
     }
@@ -346,10 +387,27 @@ class AudioRecorderService {
         phase: RecorderPhase.listening,
         lastAmplitudeDb: db,
         ignoreWindow: inIgnoreWindow,
-        remainingIgnore:
-            inIgnoreWindow ? ignoreEnd.difference(now) : Duration.zero,
+        remainingIgnore: inIgnoreWindow
+            ? ignoreEnd.difference(now)
+            : Duration.zero,
       );
     }
+  }
+
+  void _commitCapture() {
+    late final Future<void> task;
+    task = _finalizeCapture()
+        .catchError((Object error, StackTrace st) {
+          debugPrint('Could not save clip: $error\n$st');
+          unawaited(
+            stop(
+              reason: SessionStopReason.storageError,
+              detail: error.toString(),
+            ),
+          );
+        })
+        .whenComplete(() => _pendingCaptures.remove(task));
+    _pendingCaptures.add(task);
   }
 
   void _pushPreRoll(Uint8List chunk) {
@@ -364,8 +422,9 @@ class AudioRecorderService {
 
   void _beginCapture(DateTime now) {
     _capturing = true;
-    _captureStartedAt =
-        now.subtract(Duration(seconds: _settings.preRollSeconds));
+    _captureStartedAt = now.subtract(
+      Duration(seconds: _settings.preRollSeconds),
+    );
     _lastLoudAt = now;
     _captureChunks.clear();
     _captureBytes = 0;
@@ -486,6 +545,19 @@ class AudioRecorderService {
     }
     _emit();
 
+    // Native inference sessions are shared. Never run two clips through the
+    // same model concurrently while new microphone samples keep arriving.
+    final classified = _classificationQueue.then(
+      (_) => _classifyRecording(pending, wavPath),
+    );
+    _classificationQueue = classified.then<void>(
+      (_) {},
+      onError: (Object e, StackTrace st) {},
+    );
+    await classified;
+  }
+
+  Future<void> _classifyRecording(Recording pending, String wavPath) async {
     SoundCategory cat = SoundCategory.unknown;
     String catLabel = 'Other';
     double conf = 0;
@@ -650,6 +722,7 @@ class AudioRecorderService {
   }
 
   void dispose() {
+    _nativeEvents?.cancel();
     _endTimer?.cancel();
     _statusTimer?.cancel();
     _sub?.cancel();

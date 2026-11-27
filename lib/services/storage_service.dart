@@ -5,12 +5,25 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
 import '../models/recording.dart';
 import '../utils/categories.dart';
 
 class StorageService {
   static Directory? _recordingsDir;
   static File? _indexFile;
+  static Future<void> _pendingIndex = Future<void>.value();
+
+  // Capture, classification and deletions can overlap. Serialize the entire
+  // read/modify/write so one completed clip cannot erase another's index entry.
+  Future<T> _withIndex<T>(Future<T> Function() operation) {
+    final result = _pendingIndex.then((_) => operation());
+    _pendingIndex = result.then<void>(
+      (_) {},
+      onError: (Object e, StackTrace st) {},
+    );
+    return result;
+  }
 
   Future<Directory> recordingsDir() async {
     if (_recordingsDir != null) return _recordingsDir!;
@@ -30,7 +43,9 @@ class StorageService {
     return f;
   }
 
-  Future<List<Recording>> loadAll() async {
+  Future<List<Recording>> loadAll() => _withIndex(_readAll);
+
+  Future<List<Recording>> _readAll() async {
     final f = await indexFile();
     try {
       final raw = await f.readAsString();
@@ -47,41 +62,46 @@ class StorageService {
   Future<void> _saveAll(List<Recording> recs) async {
     final f = await indexFile();
     recs.sort((a, b) => b.startedAt.compareTo(a.startedAt));
-    await f.writeAsString(jsonEncode(recs.map((e) => e.toJson()).toList()));
+    final temporary = File('${f.path}.tmp');
+    await temporary.writeAsString(
+      jsonEncode(recs.map((e) => e.toJson()).toList()),
+      flush: true,
+    );
+    await temporary.rename(f.path);
   }
 
-  Future<void> add(Recording r) async {
-    final all = await loadAll();
+  Future<void> add(Recording r) => _withIndex(() async {
+    final all = await _readAll();
     all.add(r);
     await _saveAll(all);
-  }
+  });
 
-  Future<void> update(Recording r) async {
-    final all = await loadAll();
+  Future<void> update(Recording r) => _withIndex(() async {
+    final all = await _readAll();
     final idx = all.indexWhere((e) => e.id == r.id);
     if (idx < 0) return;
     all[idx] = r;
     await _saveAll(all);
-  }
+  });
 
   /// Replace the entire index in one write. Used for bulk operations like
   /// "clear all classifications" where touching every record via update()
   /// would mean re-reading and re-writing the index N times.
-  Future<void> replaceAll(List<Recording> recs) async {
+  Future<void> replaceAll(List<Recording> recs) => _withIndex(() async {
     await _saveAll(List<Recording>.of(recs));
-  }
+  });
 
-  Future<void> delete(Recording r) async {
-    final all = await loadAll();
+  Future<void> delete(Recording r) => _withIndex(() async {
+    final all = await _readAll();
     all.removeWhere((e) => e.id == r.id);
     await _saveAll(all);
     final file = File(r.filePath);
     if (await file.exists()) await file.delete();
-  }
+  });
 
-  Future<void> deleteMany(Iterable<Recording> recs) async {
+  Future<void> deleteMany(Iterable<Recording> recs) => _withIndex(() async {
     final ids = recs.map((e) => e.id).toSet();
-    final all = await loadAll();
+    final all = await _readAll();
     all.removeWhere((e) => ids.contains(e.id));
     await _saveAll(all);
     for (final r in recs) {
@@ -92,13 +112,12 @@ class StorageService {
         } catch (_) {}
       }
     }
-  }
+  });
 
   /// Generate a new recording file path (.m4a) in the recordings dir.
   Future<String> newRecordingPath() async {
     final d = await recordingsDir();
-    final ts = DateTime.now().millisecondsSinceEpoch;
-    return p.join(d.path, 'rec_$ts.m4a');
+    return p.join(d.path, 'rec_${const Uuid().v4()}.m4a');
   }
 
   /// Trim a Recording's WAV file and metadata to the "active range" — the
@@ -159,9 +178,10 @@ class StorageService {
       final wfStart = (oldWf.length * trimStartMs / rec.durationMs)
           .floor()
           .clamp(0, oldWf.length);
-      final wfEnd = (oldWf.length * trimEndMs / rec.durationMs)
-          .ceil()
-          .clamp(wfStart, oldWf.length);
+      final wfEnd = (oldWf.length * trimEndMs / rec.durationMs).ceil().clamp(
+        wfStart,
+        oldWf.length,
+      );
       newWf = oldWf.sublist(wfStart, wfEnd);
     }
 

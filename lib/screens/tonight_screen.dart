@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -102,14 +103,15 @@ class _TonightScreenState extends State<TonightScreen>
         ),
         actions: [
           TextButton(
-            onPressed: () =>
-                Navigator.pop(context, _BatteryChoice.skip),
+            onPressed: () => Navigator.pop(context, _BatteryChoice.skip),
             child: const Text('Not now'),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, _BatteryChoice.fix),
-            child: const Text('Allow',
-                style: TextStyle(color: AppColors.accent)),
+            child: const Text(
+              'Allow',
+              style: TextStyle(color: AppColors.accent),
+            ),
           ),
         ],
       ),
@@ -132,7 +134,7 @@ class _TonightScreenState extends State<TonightScreen>
 
     if (rec.isRunning) {
       await rec.stop();
-      await WakelockPlus.disable();
+      if (!Platform.isAndroid) await WakelockPlus.disable();
       // Re-arm tomorrow night's alarm if the user is on auto-schedule.
       // Without this, manually stopping (or stopping after a manual
       // start) silently drops the schedule going forward.
@@ -178,12 +180,13 @@ class _TonightScreenState extends State<TonightScreen>
 
     try {
       await rec.start(settings: s, endsAt: endsAt);
-      await WakelockPlus.enable();
+      // Android's recording service keeps the CPU awake, not the display.
+      if (!Platform.isAndroid) await WakelockPlus.enable();
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not start: $e')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Could not start: $e')));
       }
     }
     if (mounted) {
@@ -284,13 +287,21 @@ class _TonightScreenState extends State<TonightScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title,
-                      style: const TextStyle(
-                          fontSize: 18, fontWeight: FontWeight.w700)),
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                   const SizedBox(height: 4),
-                  Text(subtitle,
-                      style: const TextStyle(
-                          color: AppColors.textMuted, fontSize: 13)),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(
+                      color: AppColors.textMuted,
+                      fontSize: 13,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -374,19 +385,22 @@ class _TonightScreenState extends State<TonightScreen>
   }
 
   Widget _metric(String label, String value) => Column(
-        children: [
-          Text(value,
-              style: const TextStyle(
-                  fontSize: 22, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 2),
-          Text(label.toUpperCase(),
-              style: const TextStyle(
-                color: AppColors.textMuted,
-                fontSize: 11,
-                letterSpacing: 1.2,
-              )),
-        ],
-      );
+    children: [
+      Text(
+        value,
+        style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+      ),
+      const SizedBox(height: 2),
+      Text(
+        label.toUpperCase(),
+        style: const TextStyle(
+          color: AppColors.textMuted,
+          fontSize: 11,
+          letterSpacing: 1.2,
+        ),
+      ),
+    ],
+  );
 
   Widget? _autoStartBanner(bool running) {
     if (running) return null;
@@ -399,16 +413,16 @@ class _TonightScreenState extends State<TonightScreen>
         padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
         child: Row(
           children: [
-            const Icon(Icons.alarm_on,
-                color: AppColors.teal, size: 20),
+            const Icon(Icons.alarm_on, color: AppColors.teal, size: 20),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                'Will auto-start at ${fmt.format(at)}',
+                'Bedtime reminder at ${fmt.format(at)}',
                 style: const TextStyle(
-                    color: AppColors.teal,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600),
+                  color: AppColors.teal,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
             TextButton(
@@ -416,8 +430,10 @@ class _TonightScreenState extends State<TonightScreen>
                 await AutoStartService().cancel();
                 await _load();
               },
-              child: const Text('Cancel',
-                  style: TextStyle(color: AppColors.teal)),
+              child: const Text(
+                'Cancel',
+                style: TextStyle(color: AppColors.teal),
+              ),
             ),
           ],
         ),
@@ -444,12 +460,14 @@ class _TonightScreenState extends State<TonightScreen>
     final reasonText = switch (last.stopReason) {
       SessionStopReason.streamError =>
         'Mic stream errored — likely audio focus loss or permission revoke',
-      SessionStopReason.streamDone =>
-        'Mic stream closed unexpectedly',
+      SessionStopReason.streamDone => 'Mic stream closed unexpectedly',
       SessionStopReason.startError =>
         'Recorder failed to start — ${last.stopDetail ?? "unknown"}',
-      SessionStopReason.unknown ||
-      null =>
+      SessionStopReason.serviceStopped =>
+        'Android stopped the recording service. Check background settings.',
+      SessionStopReason.storageError =>
+        'A clip could not be saved. Check free storage and try again.',
+      SessionStopReason.unknown || null =>
         last.lastChunkAt == null
             ? 'Session never received audio'
             : 'App was killed at ${fmt.format(last.lastChunkAt!)}',
@@ -463,8 +481,11 @@ class _TonightScreenState extends State<TonightScreen>
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Icon(Icons.warning_amber_rounded,
-                color: AppColors.orange, size: 20),
+            const Icon(
+              Icons.warning_amber_rounded,
+              color: AppColors.orange,
+              size: 20,
+            ),
             const SizedBox(width: 10),
             Expanded(
               child: Column(
@@ -473,24 +494,29 @@ class _TonightScreenState extends State<TonightScreen>
                   Text(
                     'Last session ended ${fmt.format(last.endedAt ?? last.lastChunkAt ?? last.startedAt)}',
                     style: const TextStyle(
-                        color: AppColors.orange,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700),
+                      color: AppColors.orange,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                   const SizedBox(height: 2),
                   Text(
                     '$reasonText. Captured ${last.segmentsCaptured} clip${last.segmentsCaptured == 1 ? "" : "s"}.',
                     style: const TextStyle(
-                        color: AppColors.textMuted, fontSize: 12),
+                      color: AppColors.textMuted,
+                      fontSize: 12,
+                    ),
                   ),
                 ],
               ),
             ),
             IconButton(
-              icon: const Icon(Icons.close,
-                  color: AppColors.textMuted, size: 18),
-              onPressed: () =>
-                  setState(() => _lastSessionDismissed = true),
+              icon: const Icon(
+                Icons.close,
+                color: AppColors.textMuted,
+                size: 18,
+              ),
+              onPressed: () => setState(() => _lastSessionDismissed = true),
             ),
           ],
         ),
@@ -507,8 +533,11 @@ class _TonightScreenState extends State<TonightScreen>
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Icon(Icons.info_outline,
-                size: 18, color: AppColors.textMuted),
+            const Icon(
+              Icons.info_outline,
+              size: 18,
+              color: AppColors.textMuted,
+            ),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
@@ -519,7 +548,10 @@ class _TonightScreenState extends State<TonightScreen>
                 'keeps recording for ${s.postRollSeconds}s after the last loud '
                 'sound, capped at ${s.maxSegmentSeconds}s.',
                 style: const TextStyle(
-                    color: AppColors.textMuted, fontSize: 12, height: 1.4),
+                  color: AppColors.textMuted,
+                  fontSize: 12,
+                  height: 1.4,
+                ),
               ),
             ),
           ],

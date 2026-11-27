@@ -14,7 +14,7 @@
     <uses-feature android:name="android.hardware.microphone" android:required="true"/>
 
     <application
-        android:label="SnoreLore"
+        android:label="${appLabel}"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
@@ -41,6 +41,7 @@
         <service
             android:name=".RecordingService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="microphone" />
         <receiver
             android:name=".AutoStartReceiver"

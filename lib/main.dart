@@ -9,6 +9,7 @@ import 'services/audio_playback_service.dart';
 import 'services/audio_recorder_service.dart';
 import 'services/auto_start_service.dart';
 import 'services/classifier_service.dart';
+import 'services/fgs_bridge.dart';
 import 'services/session_log_service.dart';
 import 'services/settings_service.dart';
 import 'services/silero_vad_service.dart';
@@ -17,12 +18,15 @@ import 'utils/theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
-    statusBarColor: Colors.transparent,
-    statusBarIconBrightness: Brightness.light,
-    systemNavigationBarColor: AppColors.background,
-    systemNavigationBarIconBrightness: Brightness.light,
-  ));
+  FgsBridge.initialize();
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      systemNavigationBarColor: AppColors.background,
+      systemNavigationBarIconBrightness: Brightness.light,
+    ),
+  );
 
   final settings = SettingsService();
   final storage = StorageService();
@@ -37,13 +41,9 @@ Future<void> main() async {
   unawaited(classifier.init());
   unawaited(silero.init());
 
-  // Pick up an alarm-fired auto-start, if any. Has to happen after
-  // the recorder is constructed but before runApp so the UI lands
-  // already-running when the alarm woke the app.
-  await autoStart.handleColdLaunch(
-    settingsService: settings,
-    recorder: recorder,
-  );
+  // Pending starts are handled by HomeScreen only once the UI is resumed.
+  // Microphone foreground services cannot be started from a cold background
+  // engine on modern Android.
 
   // Make sure the next alarm is armed for users who already had
   // auto-schedule on before this version. New installs will (re)arm
@@ -55,14 +55,16 @@ Future<void> main() async {
     }
   }
 
-  runApp(SnoreLoreApp(
-    settings: settings,
-    storage: storage,
-    classifier: classifier,
-    recorder: recorder,
-    playback: playback,
-    sessionLog: sessionLog,
-  ));
+  runApp(
+    SnoreLoreApp(
+      settings: settings,
+      storage: storage,
+      classifier: classifier,
+      recorder: recorder,
+      playback: playback,
+      sessionLog: sessionLog,
+    ),
+  );
 }
 
 class SnoreLoreApp extends StatelessWidget {

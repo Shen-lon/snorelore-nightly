@@ -1,58 +1,73 @@
 package com.davenicoll.snorelore
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import io.flutter.embedding.engine.FlutterEngineCache
+import io.flutter.plugin.common.MethodChannel
+import java.util.Calendar
 
-/**
- * Fired by AlarmManager at the user-configured auto-schedule start time.
- *
- * Job: bring SnoreLore back to the foreground so the Dart side can
- * begin recording. We intentionally do NOT do any recording from native
- * code — the recorder, classifier, and storage all live in Dart, so
- * the only thing the receiver does is launch MainActivity with a flag
- * that tells the Flutter side to auto-start.
- *
- * Activity launches from receivers are normally restricted in the
- * background (Android 10+), but `setExactAndAllowWhileIdle` paired
- * with USE_EXACT_ALARM (or user-granted SCHEDULE_EXACT_ALARM) puts us
- * in the alarm-clock category, which is allowed to launch UI.
- */
+/** Exact alarms do not grant permission to open UI or use a background mic. */
 class AutoStartReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_FIRE = "com.davenicoll.snorelore.AUTO_START_FIRE"
+        const val NOTIFICATION_ID = 1002
+        private const val CHANNEL_ID = "snorelore_schedule"
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
-        // Persist the flag so Dart sees it on cold launch even if the
-        // activity launch below is somehow delayed by the system.
-        val prefs = context.getSharedPreferences(
-            "FlutterSharedPreferences", Context.MODE_PRIVATE)
-        prefs.edit()
+        if (intent?.action != ACTION_FIRE) return
+        // Retain the intended alarm time, rather than extending a delayed alarm
+        // into a new recording window after the scheduled end.
+        val scheduledAt = AutoStartScheduler.scheduledAt(context)
+        if (scheduledAt == 0L) return
+        context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            .edit()
             .putBoolean("flutter.snorelore_pending_auto_start", true)
-            .putLong(
-                "flutter.snorelore_pending_auto_start_at",
-                System.currentTimeMillis()
-            )
+            .putLong("flutter.snorelore_pending_auto_start_at", scheduledAt)
             .apply()
-
-        // Clear the scheduled-at marker so Dart knows nothing is pending.
         AutoStartScheduler.clearScheduled(context)
+        val next = Calendar.getInstance().apply {
+            timeInMillis = scheduledAt
+            do { add(Calendar.DATE, 1) } while (timeInMillis <= System.currentTimeMillis())
+        }
+        AutoStartScheduler.schedule(context, next.timeInMillis)
 
-        val launch = context.packageManager
-            .getLaunchIntentForPackage(context.packageName)
-            ?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                putExtra("snorelore_auto_start", true)
-            }
+        val manager = context.getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(NotificationChannel(CHANNEL_ID,
+                "Bedtime reminders", NotificationManager.IMPORTANCE_DEFAULT))
+        }
+        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
         if (launch != null) {
-            try {
-                context.startActivity(launch)
-            } catch (_: Throwable) {
-                // Background launch denied — Dart will still pick up the
-                // pending flag the next time the user opens the app.
+            val pending = PendingIntent.getActivity(context, NOTIFICATION_ID, launch,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val builder = if (Build.VERSION.SDK_INT >= 26) {
+                Notification.Builder(context, CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(context)
             }
+            try {
+                manager.notify(NOTIFICATION_ID, builder
+                    .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                    .setContentTitle("Time to start SnoreLore")
+                    .setContentText("Tap to begin tonight's recording")
+                    .setContentIntent(pending).setAutoCancel(true).build())
+            } catch (_: SecurityException) {
+                // The pending time is still picked up on the next visible launch.
+            }
+        }
+        // If already visible, Flutter can start immediately. Otherwise it waits
+        // for a resumed Activity, preserving Android's microphone restrictions.
+        FlutterEngineCache.getInstance().get(MainActivity.ENGINE_ID)?.let {
+            MethodChannel(it.dartExecutor.binaryMessenger, "snorelore/fgs")
+                .invokeMethod("autoStartDue", null)
         }
     }
 }
